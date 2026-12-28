@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>定額帖（Teigaku-chō）— サブスク台帳</title>
-<meta name="description" content="月額・年額の定額サービスを台帳にまとめ、月換算の合計・次回更新・見直し候補・休止で浮く額が見える実用ツール。">
+<meta name="description" content="月額・年額の定額サービスを台帳にまとめ、月換算の合計・次回更新・無料トライアル終了の警告・値上げ記録・見直し候補・休止で浮く額が見える実用ツール。">
 <meta name="theme-color" content="#14342b">
 <style>
 :root{
@@ -112,7 +112,7 @@ footer{max-width:900px;margin:0 auto;padding:0 16px 40px;color:var(--muted);font
   <div class="hwrap">
     <div>
       <h1>定額帖</h1>
-      <p class="sub">月額・年額の定額サービスを一冊に。月換算の合計、次回更新、見直し候補、休止で浮く額が明細のように見えます。</p>
+      <p class="sub">月額・年額の定額サービスを一冊に。月換算の合計、次回更新、無料トライアルの終了、値上げの記録、見直し候補、休止で浮く額が明細のように見えます。</p>
     </div>
     <div class="statement" aria-label="月換算の合計">
       <div class="cap">月換算 合計</div>
@@ -152,6 +152,7 @@ footer{max-width:900px;margin:0 auto;padding:0 16px 40px;color:var(--muted);font
         <button type="button" data-f="active" aria-pressed="false">契約中</button>
         <button type="button" data-f="paused" aria-pressed="false">休止中</button>
         <button type="button" data-f="review" aria-pressed="false">見直し候補</button>
+        <button type="button" data-f="trial" aria-pressed="false">トライアル中</button>
       </div>
       <input type="search" id="search" placeholder="名前で探す" aria-label="名前で探す" style="flex:1;min-width:140px">
       <select id="sortSel" aria-label="並び順">
@@ -182,6 +183,9 @@ footer{max-width:900px;margin:0 auto;padding:0 16px 40px;color:var(--muted);font
         <select id="fUse" style="width:100%">
           <option value="2">よく使う</option><option value="1">ときどき</option><option value="0">ほぼ使わない</option>
         </select></div>
+      <div><label class="lab" for="fTrial">無料トライアル終了日（任意）</label>
+        <input type="date" id="fTrial" style="width:100%">
+        <div class="hint" style="font-size:12px;color:var(--muted)">入れると終了前7日から警告し、終了までは月換算に入れません。金額は課金開始後の額を入れてください。</div></div>
       <div class="row">
         <button class="btn" type="submit" id="submitBtn">台帳に足す</button>
         <button class="btn ghost" type="button" id="cancelEdit" hidden>編集をやめる</button>
@@ -248,6 +252,32 @@ function advanceUntilFuture(dateStr,cycle,now){
   return s;
 }
 function monthlyEquiv(item){return item.cycle==="y"?item.amount/12:item.amount;}
+function isTrialActive(item,now){
+  if(item.status!=="active"||!item.trial)return false;
+  const d=daysUntil(item.trial,now);return d!==null&&d>=0;
+}
+function sanitizeHistory(raw){
+  if(!Array.isArray(raw))return[];
+  const out=[];
+  for(const h of raw.slice(-12)){
+    if(!h||typeof h!=="object"||!parseDate(h.date))continue;
+    out.push({date:h.date,
+      from:Math.round(clampNum(h.from,0,10000000,0)),fromCycle:h.fromCycle==="y"?"y":"m",
+      to:Math.round(clampNum(h.to,0,10000000,0)),toCycle:h.toCycle==="y"?"y":"m"});
+  }
+  return out;
+}
+function historyDeltaMonthly(h){
+  return (h.toCycle==="y"?h.to/12:h.to)-(h.fromCycle==="y"?h.from/12:h.from);
+}
+function yearlyHike(items,now){
+  let monthly=0;
+  for(const it of items)for(const h of (it.history||[])){
+    const d=daysUntil(h.date,now);
+    if(d!==null&&d<=0&&d>=-365)monthly+=Math.max(0,historyDeltaMonthly(h));
+  }
+  return monthly*12;
+}
 function isReviewCandidate(item,now){
   if(item.status!=="active")return false;
   if(item.use===0)return true;
@@ -275,7 +305,9 @@ function sanitizeItem(raw,seen){
     next:parseDate(raw.next)?raw.next:todayStr(),
     use:[0,1,2].includes(raw.use)?raw.use:1,
     status:raw.status==="paused"?"paused":"active",
-    reviewed:parseDate(raw.reviewed)?raw.reviewed:""
+    reviewed:parseDate(raw.reviewed)?raw.reviewed:"",
+    trial:parseDate(raw.trial)?raw.trial:"",
+    history:sanitizeHistory(raw.history)
   };
 }
 function sanitizeState(raw){
@@ -288,16 +320,18 @@ function sanitizeState(raw){
   return {v:1,items};
 }
 function totals(items,now){
-  let monthly=0,saved=0,active=0,due30=0,nextItem=null;
+  let monthly=0,saved=0,active=0,due30=0,nextItem=null,trialCount=0,trialMonthly=0;
   for(const it of items){
     const me=monthlyEquiv(it);
     if(it.status==="paused"){saved+=me;continue;}
-    active++;monthly+=me;
+    active++;
+    if(isTrialActive(it,now)){trialCount++;trialMonthly+=me;continue;}
+    monthly+=me;
     const d=daysUntil(it.next,now);
     if(d!==null&&d>=0&&d<=30)due30+=it.amount;
     if(d!==null&&(nextItem===null||d<nextItem.days))nextItem={item:it,days:d};
   }
-  return {monthly,yearly:monthly*12,saved,active,due30,nextItem};
+  return {monthly,yearly:monthly*12,saved,active,due30,nextItem,trialCount,trialMonthly};
 }
 /* ===== ここまで純粋ロジック ===== */
 
@@ -315,7 +349,7 @@ function sampleItems(){
     {id:"s2",name:"音楽配信（見本）",cat:"動画・音楽",amount:1080,cycle:"m",next:off(13),use:2,status:"active",reviewed:""},
     {id:"s3",name:"クラウド保存（見本）",cat:"保存・通信",amount:400,cycle:"m",next:off(21),use:1,status:"active",reviewed:""},
     {id:"s4",name:"ニュース購読（見本）",cat:"学び・ニュース",amount:9800,cycle:"y",next:off(48),use:0,status:"active",reviewed:""},
-    {id:"s5",name:"フィットネスアプリ（見本）",cat:"健康・生活",amount:600,cycle:"m",next:off(3),use:0,status:"active",reviewed:""},
+    {id:"s5",name:"フィットネスアプリ（見本）",cat:"健康・生活",amount:600,cycle:"m",next:off(5),use:0,status:"active",reviewed:"",trial:off(5),history:[]},
     {id:"s6",name:"ドメイン（見本）",cat:"仕事・制作",amount:1980,cycle:"y",next:off(120),use:1,status:"active",reviewed:""}
   ];
 }
@@ -330,6 +364,23 @@ function save(){
 }
 function freshReviewedCount(){
   return state.items.filter(it=>it.reviewed&&daysUntil(it.reviewed)>=-90).length;
+}
+function trialChip(it,now){
+  if(!it.trial)return "";
+  const d=daysUntil(it.trial,now);
+  if(d===null)return "";
+  if(it.status==="paused")return '<span class="chip">トライアル終了 '+esc(it.trial)+'（休止中）</span>';
+  if(d<0)return '<span class="chip">トライアル終了済み '+esc(it.trial)+'</span>';
+  return '<span class="chip'+(d<=7?" warn":" gold")+'">無料トライアル '+(d===0?"今日まで":"あと"+d+"日")+'（'+esc(it.trial)+'終了・課金前）</span>';
+}
+function historyChip(it){
+  const h=(it.history||[]).slice(-1)[0];
+  if(!h)return "";
+  const dm=historyDeltaMonthly(h);
+  const label=dm>0?"値上げ":dm<0?"値下げ":"周期変更";
+  return '<span class="chip'+(dm>0?" warn":" teal")+'">'+label+' '+esc(h.date)+' '+
+    yen(h.from)+'円/'+(h.fromCycle==="y"?"年":"月")+' → '+yen(h.to)+'円/'+(h.toCycle==="y"?"年":"月")+
+    (dm!==0?"（月換算 "+(dm>0?"+":"")+yen(dm)+"円）":"")+'</span>';
 }
 function render(){
   const now=new Date();
@@ -352,21 +403,35 @@ function render(){
   let alerts="";
   if(overdue.length)alerts+='<div class="alert verm">更新日を過ぎた定額が'+overdue.length+'件あります。更新したものは台帳の「更新したので次回へ」で送ってください。</div>';
   if(review.length)alerts+='<div class="alert gold">見直し候補が'+review.length+'件（月換算 '+yen(reviewMonthly)+'円）。ほぼ使わないもの、90日以上見直していないものが対象です。</div>';
+  const trialSoon=state.items.filter(it=>isTrialActive(it,now)&&daysUntil(it.trial,now)<=7)
+    .sort((a,b)=>daysUntil(a.trial,now)-daysUntil(b.trial,now));
+  for(const it of trialSoon){
+    const d=daysUntil(it.trial,now);
+    alerts+='<div class="alert verm">無料トライアル「'+esc(it.name)+'」が'+(d===0?"今日":d+"日後")+
+      '（'+esc(it.trial)+'）に終わります。続けなければ課金前に解約を。続けると月換算 '+yen(monthlyEquiv(it))+'円が加わります。</div>';
+  }
+  if(t.trialCount>trialSoon.length)
+    alerts+='<div class="alert gold">無料トライアル中が'+t.trialCount+'件あります。終了までは月換算に入れていません（終わると月 '+yen(t.trialMonthly)+'円ぶん増えます）。</div>';
+  const hike=yearlyHike(state.items,now);
+  if(hike>0)alerts+='<div class="alert gold">直近1年の値上げで、年換算 '+yen(hike)+'円ぶん増えています。台帳の各行に変更の記録が残ります。</div>';
   if(t.saved>0)alerts+='<div class="alert teal">休止中のおかげで月 '+yen(t.saved)+'円（年 '+yen(t.saved*12)+'円）浮いています。</div>';
   $("alerts").innerHTML=alerts;
 
   const upcoming=state.items
-    .filter(it=>it.status==="active")
-    .map(it=>({it,d:daysUntil(it.next,now)}))
+    .filter(it=>it.status==="active"&&!isTrialActive(it,now))
+    .map(it=>({it,d:daysUntil(it.next,now),trial:false}))
+    .concat(state.items.filter(it=>isTrialActive(it,now))
+      .map(it=>({it,d:daysUntil(it.trial,now),trial:true})))
     .filter(x=>x.d!==null&&x.d<=30)
     .sort((a,b)=>a.d-b.d);
   $("timeline").innerHTML=upcoming.length
     ? upcoming.map(x=>'<span class="tl'+(x.d<=7?" soon":"")+'">'+esc(x.it.name.replace(/（見本）$/,""))+
+        (x.trial?" トライアル終了":"")+
         ' <b>'+(x.d<0?(-x.d)+"日すぎ":x.d===0?"今日":"あと"+x.d+"日")+'</b> '+yen(x.it.amount)+'円</span>').join("")
     : '<span class="tl">30日以内の更新はありません</span>';
 
   const byCat={};
-  for(const it of state.items)if(it.status==="active")byCat[it.cat]=(byCat[it.cat]||0)+monthlyEquiv(it);
+  for(const it of state.items)if(it.status==="active"&&!isTrialActive(it,now))byCat[it.cat]=(byCat[it.cat]||0)+monthlyEquiv(it);
   const maxCat=Math.max(1,...Object.values(byCat));
   $("catBars").innerHTML=CATS.filter(c=>byCat[c]>0).map(c=>
     '<div class="catbar"><span>'+esc(c)+'</span><span class="bar"><i style="width:'+
@@ -379,6 +444,7 @@ function render(){
     if(filter==="active"&&it.status!=="active")return false;
     if(filter==="paused"&&it.status!=="paused")return false;
     if(filter==="review"&&!isReviewCandidate(it,now))return false;
+    if(filter==="trial"&&!isTrialActive(it,now))return false;
     if(q&&!it.name.toLowerCase().includes(q))return false;
     return true;
   });
@@ -400,7 +466,9 @@ function render(){
       it.use===0&&it.status==="active"?'<span class="chip warn">ほぼ使わない</span>':"",
       it.reviewed
         ? '<span class="chip'+(daysUntil(it.reviewed,now)<-90?" gold":" teal")+'">見直し '+esc(it.reviewed)+'</span>'
-        : '<span class="chip gold">未見直し</span>'
+        : '<span class="chip gold">未見直し</span>',
+      trialChip(it,now),
+      historyChip(it)
     ].join("");
     const useSeg=USE_LABELS.map((lab,i)=>
       '<button type="button" data-act="use" data-use="'+i+'" aria-pressed="'+(it.use===i)+'" aria-label="'+
@@ -433,7 +501,7 @@ $("ledger").addEventListener("click",e=>{
   else if(act==="edit"){
     editingId=it.id;
     $("fName").value=it.name;$("fCat").value=it.cat;$("fAmount").value=it.amount;
-    $("fCycle").value=it.cycle;$("fNext").value=it.next;$("fUse").value=String(it.use);
+    $("fCycle").value=it.cycle;$("fNext").value=it.next;$("fUse").value=String(it.use);$("fTrial").value=it.trial||"";
     $("submitBtn").textContent="直して保存する";$("cancelEdit").hidden=false;
     $("hAdd").textContent="「"+it.name+"」を直す";
     $("fName").focus();$("addForm").scrollIntoView({behavior:"smooth",block:"center"});
@@ -456,7 +524,7 @@ $("undoBtn").addEventListener("click",()=>{
 });
 function cancelEdit(){
   editingId=null;$("addForm").reset();
-  $("fAmount").value="980";$("fNext").value=todayStr();
+  $("fAmount").value="980";$("fNext").value=todayStr();$("fTrial").value="";
   $("submitBtn").textContent="台帳に足す";$("cancelEdit").hidden=true;
   $("hAdd").textContent="定額を足す・直す";
 }
@@ -467,18 +535,26 @@ $("addForm").addEventListener("submit",e=>{
   const msg=$("addMsg");
   if(!name){msg.textContent="名前を入れてください。";msg.className="msg err";$("fName").focus();return;}
   if(!parseDate($("fNext").value)){msg.textContent="次回更新日を入れてください。";msg.className="msg err";$("fNext").focus();return;}
+  if($("fTrial").value&&!parseDate($("fTrial").value)){msg.textContent="トライアル終了日の形式が正しくありません。";msg.className="msg err";$("fTrial").focus();return;}
   const data={
     name:name.slice(0,40),cat:$("fCat").value,
     amount:Math.round(clampNum($("fAmount").value,0,10000000,0)),
     cycle:$("fCycle").value==="y"?"y":"m",
-    next:$("fNext").value,use:Number($("fUse").value)
+    next:$("fNext").value,use:Number($("fUse").value),
+    trial:$("fTrial").value||""
   };
   if(editingId){
     const it=state.items.find(x=>x.id===editingId);
-    if(it)Object.assign(it,data);
-    msg.textContent="「"+name+"」を直しました。";
+    if(it){
+      if(it.amount!==data.amount||it.cycle!==data.cycle){
+        it.history=sanitizeHistory((it.history||[]).concat([{
+          date:todayStr(),from:it.amount,fromCycle:it.cycle,to:data.amount,toCycle:data.cycle}]));
+      }
+      Object.assign(it,data);
+    }
+    msg.textContent="「"+name+"」を直しました。"+(it&&it.history&&it.history.length?"金額の変更は記録に残しました。":"");
   }else{
-    state.items.push(Object.assign({id:"i"+Date.now()+"_"+(uid++),status:"active",reviewed:""},data));
+    state.items.push(Object.assign({id:"i"+Date.now()+"_"+(uid++),status:"active",reviewed:"",history:[]},data));
     msg.textContent="「"+name+"」を台帳に足しました。";
   }
   msg.className="msg";
@@ -500,6 +576,9 @@ $("copyBtn").addEventListener("click",async()=>{
     ...state.items.filter(i=>i.status==="active")
       .sort((a,b)=>monthlyEquiv(b)-monthlyEquiv(a))
       .map(i=>"・"+i.name+" "+yen(i.amount)+"円/"+(i.cycle==="y"?"年":"月")+"（次回 "+i.next+"）"),
+    ...state.items.filter(i=>isTrialActive(i,new Date()))
+      .map(i=>"・無料トライアル中: "+i.name+"（"+i.trial+"終了、課金後は月換算 "+yen(monthlyEquiv(i))+"円）"),
+    ...(yearlyHike(state.items,new Date())>0?["直近1年の値上げ: 年換算 +"+yen(yearlyHike(state.items,new Date()))+"円"]:[]),
     ...(t.saved>0?["休止で浮いている額: 月 "+yen(t.saved)+"円"]:[])];
   try{await navigator.clipboard.writeText(lines.join("\n"));
     $("ioMsg").textContent="明細をコピーしました。";$("ioMsg").className="msg";}
