@@ -56,6 +56,9 @@ h2 .note{font-size:13px;color:var(--muted);font-weight:400;margin-left:8px}
 .bar{height:10px;background:rgba(20,52,43,.1);border-radius:999px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--teal);border-radius:999px;transition:width .3s ease}
 .catbar .amt{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+.yearbar{grid-template-columns:92px 1fr 118px}
+.yearbar .bar i.heavy{background:var(--verm)}
+.year-note{font-size:14px;color:var(--muted);margin:8px 0 0}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;flex-wrap:wrap}
 .seg button{min-height:44px;padding:0 14px;border:0;background:transparent;color:var(--ink);font-size:14px}
@@ -101,6 +104,7 @@ footer{max-width:900px;margin:0 auto;padding:0 16px 40px;color:var(--muted);font
 @media (max-width:640px){
   h1{font-size:30px}.statement{margin-left:0;text-align:left}.statement .total{font-size:36px}
   .catbar{grid-template-columns:84px 1fr 84px}
+  .yearbar{grid-template-columns:76px 1fr 104px}
   .item-name{font-size:16px}
 }
 @media (prefers-reduced-motion:reduce){.bar i{transition:none}}
@@ -142,6 +146,9 @@ footer{max-width:900px;margin:0 auto;padding:0 16px 40px;color:var(--muted);font
     <div class="timeline" id="timeline"></div>
     <h2 style="margin-top:16px">分類ごとの月換算</h2>
     <div id="catBars"></div>
+    <h2 style="margin-top:16px">これから12か月の支払い<span class="note">実際の支払額・今月は今日以降</span></h2>
+    <div id="yearCal"></div>
+    <p class="year-note" id="yearNote"></p>
   </section>
 
   <section class="panel" aria-labelledby="hLedger">
@@ -333,13 +340,46 @@ function totals(items,now){
   }
   return {monthly,yearly:monthly*12,saved,active,due30,nextItem,trialCount,trialMonthly};
 }
+function addMonths(dateStr,n){
+  const a=parseDate(dateStr);if(!a)return dateStr;
+  const y=a.getFullYear(),mo=a.getMonth()+n,d=a.getDate();
+  const last=new Date(y,mo+1,0).getDate();
+  return fmtDate(new Date(y,mo,Math.min(d,last)));
+}
+function paymentDates(item,now){
+  if(item.status!=="active")return [];
+  const today=todayStr(now),end=addMonths(today,12);
+  let anchor=item.next;
+  if(isTrialActive(item,now)&&item.trial>anchor)anchor=item.trial;
+  const step=item.cycle==="y"?12:1,dates=[];
+  for(let k=0;k<1200;k++){
+    const d=addMonths(anchor,k*step);
+    if(d>=end)break;
+    if(d>=today)dates.push(d);
+  }
+  return dates;
+}
+function paymentCalendar(items,now){
+  const t=now||new Date();
+  const months=[];
+  for(let i=0;i<12;i++){
+    const base=new Date(t.getFullYear(),t.getMonth()+i,1);
+    months.push({key:fmtDate(base).slice(0,7),year:base.getFullYear(),month:base.getMonth()+1,total:0,count:0});
+  }
+  const byKey=new Map(months.map(m=>[m.key,m]));
+  for(const it of items)for(const d of paymentDates(it,now)){
+    const m=byKey.get(d.slice(0,7));
+    if(m){m.total+=it.amount;m.count++;}
+  }
+  return months;
+}
 /* ===== ここまで純粋ロジック ===== */
 
 const KEY="teigaku-cho-v1";
 const $=id=>document.getElementById(id);
 const yen=n=>Math.round(n).toLocaleString("ja-JP");
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let uid=1,editingId=null,filter="all",lastDeleted=null;
+let uid=1,editingId=null,filter="all",lastDeleted=null,undoSnapshot=null;
 
 function sampleItems(){
   const now=new Date();
@@ -438,6 +478,20 @@ function render(){
     Math.round(byCat[c]/maxCat*100)+'%"></i></span><span class="amt">'+yen(byCat[c])+'円/月</span></div>'
   ).join("")||'<p class="empty">契約中の定額がありません。</p>';
 
+  const cal=paymentCalendar(state.items,now);
+  const maxCal=Math.max(1,...cal.map(m=>m.total));
+  const heavy=cal.reduce((a,m)=>m.total>a.total?m:a,cal[0]);
+  $("yearCal").innerHTML=cal.map(m=>
+    '<div class="catbar yearbar"><span>'+(m.month===1||m===cal[0]?m.year+"年":"")+m.month+'月'+
+    (m===heavy&&m.total>0?'（重い月）':"")+'</span><span class="bar"><i class="'+(m===heavy&&m.total>0?"heavy":"")+
+    '" style="width:'+Math.round(m.total/maxCal*100)+'%"></i></span><span class="amt">'+yen(m.total)+'円'+
+    (m.count?'・'+m.count+'件':"")+'</span></div>'
+  ).join("");
+  const calTotal=cal.reduce((s2,m)=>s2+m.total,0);
+  $("yearNote").textContent=calTotal>0
+    ? "12か月の支払い合計 "+yen(calTotal)+"円。いちばん重いのは"+heavy.year+"年"+heavy.month+"月の"+yen(heavy.total)+"円です。年額の更新月が重なると、その月だけ跳ね上がります。無料トライアル中は終了後の課金から数えています。"
+    : "これから12か月の支払いはありません。";
+
   const q=$("search").value.trim().toLowerCase();
   const sort=$("sortSel").value;
   let list=state.items.filter(it=>{
@@ -508,20 +562,35 @@ $("ledger").addEventListener("click",e=>{
     return;
   }
   else if(act==="delete"){
-    lastDeleted={item:it,index:state.items.indexOf(it)};
+    undoSnapshot=null;lastDeleted={item:it,index:state.items.indexOf(it)};
     state.items=state.items.filter(x=>x.id!==it.id);
     if(editingId===it.id)cancelEdit();
     $("undoText").textContent="「"+it.name+"」を消しました。";
     $("undoBar").classList.add("show");
   }
   save();render();
+  if(act==="delete"){$("undoBtn").focus();}
+  else{
+    const again=document.querySelector('li[data-id="'+CSS.escape(it.id)+'"] button[data-act="'+act+'"]'+
+      (act==="use"?'[data-use="'+btn.dataset.use+'"]':""));
+    if(again)again.focus();
+  }
 });
 $("undoBtn").addEventListener("click",()=>{
-  if(!lastDeleted)return;
-  state.items.splice(Math.min(lastDeleted.index,state.items.length),0,lastDeleted.item);
-  lastDeleted=null;$("undoBar").classList.remove("show");
-  save();render();
+  if(undoSnapshot){
+    state=undoSnapshot;undoSnapshot=null;
+  }else if(lastDeleted){
+    state.items.splice(Math.min(lastDeleted.index,state.items.length),0,lastDeleted.item);
+    lastDeleted=null;
+  }else return;
+  $("undoBar").classList.remove("show");
+  cancelEdit();save();render();
 });
+function offerUndo(text){
+  undoSnapshot=JSON.parse(JSON.stringify(state));lastDeleted=null;
+  $("undoText").textContent=text;
+  $("undoBar").classList.add("show");
+}
 function cancelEdit(){
   editingId=null;$("addForm").reset();
   $("fAmount").value="980";$("fNext").value=todayStr();$("fTrial").value="";
@@ -579,6 +648,9 @@ $("copyBtn").addEventListener("click",async()=>{
     ...state.items.filter(i=>isTrialActive(i,new Date()))
       .map(i=>"・無料トライアル中: "+i.name+"（"+i.trial+"終了、課金後は月換算 "+yen(monthlyEquiv(i))+"円）"),
     ...(yearlyHike(state.items,new Date())>0?["直近1年の値上げ: 年換算 +"+yen(yearlyHike(state.items,new Date()))+"円"]:[]),
+    ...(()=>{const cal=paymentCalendar(state.items,new Date());
+      const heavy=cal.reduce((a,m)=>m.total>a.total?m:a,cal[0]);
+      return heavy.total>0?["これから12か月でいちばん重い月: "+heavy.year+"年"+heavy.month+"月 "+yen(heavy.total)+"円"]:[];})(),
     ...(t.saved>0?["休止で浮いている額: 月 "+yen(t.saved)+"円"]:[])];
   try{await navigator.clipboard.writeText(lines.join("\n"));
     $("ioMsg").textContent="明細をコピーしました。";$("ioMsg").className="msg";}
@@ -594,6 +666,7 @@ $("importBtn").addEventListener("click",()=>{
     const parsed=JSON.parse($("ioText").value);
     const next=sanitizeState(parsed);
     if(!next.items.length)throw new Error("empty");
+    offerUndo("読み込む前の台帳に戻せます。");
     state=next;cancelEdit();save();render();
     $("ioMsg").textContent=next.items.length+"件を読み込みました。";$("ioMsg").className="msg";
   }catch(e){
@@ -602,6 +675,7 @@ $("importBtn").addEventListener("click",()=>{
 });
 $("resetBtn").addEventListener("click",()=>{
   if(!confirm("台帳を見本の6件に戻しますか？今の記録は消えます。"))return;
+  offerUndo("見本に戻す前の台帳に戻せます。");
   state={v:1,items:sampleItems()};cancelEdit();save();render();
   $("ioMsg").textContent="見本に戻しました。";$("ioMsg").className="msg";
 });
